@@ -1,0 +1,73 @@
+name: Build TrollStore IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack project zip if needed
+        run: |
+          if [ ! -d "HaneGlass15.xcodeproj" ]; then
+            unzip -o HaneGlass15.zip
+          fi
+          ls -la
+
+      - name: Make icons
+        run: python3 tools/make_icons.py
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project HaneGlass15.xcodeproj \
+            -scheme HaneGlass15 \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Package TrollStore IPA
+        run: |
+          APP=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -name "HaneGlass15.app" -maxdepth 2 | head -1)
+          if [ -z "$APP" ]; then
+            echo ".app not found" >&2
+            exit 1
+          fi
+          ls -la "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry HaneGlass15.tipa Payload
+          ls -la HaneGlass15.tipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HaneGlass15-tipa
+          path: HaneGlass15.tipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.0-build${{ github.run_number }}"
+          gh release create "$TAG" HaneGlass15.tipa \
+            --title "はねガラス 1.0.0 (build ${{ github.run_number }})" \
+            --notes "TrollStore用 .tipa。iOS 15 / iPhone 7 対応。屈折・反射をMetalシェーダーで計算する動かせるLiquid Glass。" \
+            || gh release upload "$TAG" HaneGlass15.tipa --clobber
